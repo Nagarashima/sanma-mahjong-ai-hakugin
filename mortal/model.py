@@ -1,0 +1,483 @@
+import torch
+from torch import nn, Tensor
+from torch.nn import functional as F
+from torch.nn.utils.rnn import pack_padded_sequence, pad_sequence
+from typing import *
+from functools import partial
+from itertools import permutations
+from libriichi import consts
+obs_shape = consts.obs_shape
+oracle_obs_shape = consts.oracle_obs_shape
+ACTION_SPACE = consts.ACTION_SPACE
+GRP_SIZE = consts.GRP_SIZE
+
+class ChannelAttention(nn.Module):
+    def __init__(self, channels, ratio=16, actv_builder=nn.ReLU, bias=True):
+        super().__init__()
+        self.shared_mlp = nn.Sequential(
+            nn.Linear(channels, channels // ratio, bias=bias),
+            actv_builder(),
+            nn.Linear(channels // ratio, channels, bias=bias),
+        )
+        if bias:
+            for mod in self.modules():
+                if isinstance(mod, nn.Linear):
+                    nn.init.constant_(mod.bias, 0)
+
+    def forward(self, x: Tensor):
+        avg_out = self.shared_mlp(x.mean(-1))
+        max_out = self.shared_mlp(x.amax(-1))
+        weight = (avg_out + max_out).sigmoid()
+        x = weight.unsqueeze(-1) * x
+        return x
+
+class ResBlock(nn.Module):
+    def __init__(
+        self,
+        channels,
+        *,
+        norm_builder = nn.Identity,
+        actv_builder = nn.ReLU,
+        pre_actv = False,
+    ):
+        super().__init__()
+        self.pre_actv = pre_actv
+
+        if pre_actv:
+            self.res_unit = nn.Sequential(
+                norm_builder(),
+                actv_builder(),
+                nn.Conv1d(channels, channels, kernel_size=3, padding=1, bias=False),
+                norm_builder(),
+                actv_builder(),
+                nn.Conv1d(channels, channels, kernel_size=3, padding=1, bias=False),
+            )
+        else:
+            self.res_unit = nn.Sequential(
+                nn.Conv1d(channels, channels, kernel_size=3, padding=1, bias=False),
+                norm_builder(),
+                actv_builder(),
+                nn.Conv1d(channels, channels, kernel_size=3, padding=1, bias=False),
+                norm_builder(),
+            )
+            self.actv = actv_builder()
+        self.ca = ChannelAttention(channels, actv_builder=actv_builder, bias=True)
+
+    def forward(self, x):
+        out = self.res_unit(x)
+        out = self.ca(out)
+        out = out + x
+        if not self.pre_actv:
+            out = self.actv(out)
+        return out
+
+class ResNet(nn.Module):
+    def __init__(
+        self,
+        in_channels,
+        conv_channels,
+        num_blocks,
+        *,
+        norm_builder = nn.Identity,
+        actv_builder = nn.ReLU,
+        pre_actv = False,
+    ):
+        super().__init__()
+
+        blocks = []
+        for _ in range(num_blocks):
+            blocks.append(ResBlock(
+                conv_channels,
+                norm_builder = norm_builder,
+                actv_builder = actv_builder,
+                pre_actv = pre_actv,
+            ))
+
+        layers = [nn.Conv1d(in_channels, conv_channels, kernel_size=3, padding=1, bias=False)]
+        if pre_actv:
+            layers += [*blocks, norm_builder(), actv_builder()]
+        else:
+            layers += [norm_builder(), actv_builder(), *blocks]
+        layers += [
+            nn.Conv1d(conv_channels, 32, kernel_size=3, padding=1),
+            actv_builder(),
+            nn.Flatten(),
+            nn.Linear(32 * 34, 1024),
+        ]
+        self.net = nn.Sequential(*layers)
+
+    def forward(self, x):
+        return self.net(x)
+
+class Brain(nn.Module):
+    def __init__(self, *, conv_channels, num_blocks, is_oracle=False, version=1):
+        super().__init__()
+        self.is_oracle = is_oracle
+        self.version = version
+
+        in_channels = obs_shape(version)[0]
+        if is_oracle:
+            in_channels += oracle_obs_shape(version)[0]
+
+        norm_builder = partial(nn.BatchNorm1d, conv_channels, momentum=0.01)
+        actv_builder = partial(nn.Mish, inplace=True)
+        pre_actv = True
+
+        match version:
+            case 1:
+                actv_builder = partial(nn.ReLU, inplace=True)
+                pre_actv = False
+                self.latent_net = nn.Sequential(
+                    nn.Linear(1024, 512),
+                    nn.ReLU(inplace=True),
+                )
+                self.mu_head = nn.Linear(512, 512)
+                self.logsig_head = nn.Linear(512, 512)
+            case 2:
+                pass
+            case 3 | 4 | 5:
+                norm_builder = partial(nn.BatchNorm1d, conv_channels, momentum=0.01, eps=1e-3)
+            case _:
+                raise ValueError(f'Unexpected version {self.version}')
+
+        self.encoder = ResNet(
+            in_channels = in_channels,
+            conv_channels = conv_channels,
+            num_blocks = num_blocks,
+            norm_builder = norm_builder,
+            actv_builder = actv_builder,
+            pre_actv = pre_actv,
+        )
+        self.actv = actv_builder()
+
+        # always use EMA or CMA when True
+        self._freeze_bn = False
+
+    def forward(self, obs: Tensor, invisible_obs: Optional[Tensor] = None) -> Union[Tuple[Tensor, Tensor], Tensor]:
+        if self.is_oracle:
+            assert invisible_obs is not None
+            obs = torch.cat((obs, invisible_obs), dim=1)
+        phi = self.encoder(obs)
+
+        match self.version:
+            case 1:
+                latent_out = self.latent_net(phi)
+                mu = self.mu_head(latent_out)
+                logsig = self.logsig_head(latent_out)
+                return mu, logsig
+            case 2 | 3 | 4 | 5:
+                return self.actv(phi)
+            case _:
+                raise ValueError(f'Unexpected version {self.version}')
+
+    def train(self, mode=True):
+        super().train(mode)
+        if self._freeze_bn:
+            for mod in self.modules():
+                if isinstance(mod, nn.BatchNorm1d):
+                    mod.eval()
+                    # I don't think this benefits
+                    # module.requires_grad_(False)
+        return self
+
+    def reset_running_stats(self):
+        for mod in self.modules():
+            if isinstance(mod, nn.BatchNorm1d):
+                mod.reset_running_stats()
+
+    def freeze_bn(self, value: bool):
+        self._freeze_bn = value
+        return self.train(self.training)
+
+class TileTransformerBlock(nn.Module):
+    """Pre-LN Multi-Head Self-Attention + SiLU FFN over 34 tile tokens with LayerScale
+    and Sanma valid-key masking (masks nonexistent 2m..8m slots 1..7)."""
+    def __init__(self, d_model: int, n_heads: int = 8, mlp_ratio: float = 2.0, layer_scale_init: float = 0.1):
+        super().__init__()
+        assert d_model % n_heads == 0
+        self.d_model = d_model
+        self.n_heads = n_heads
+        self.head_dim = d_model // n_heads
+        hidden_dim = int(d_model * mlp_ratio)
+
+        self.norm1 = nn.LayerNorm(d_model)
+        self.qkv = nn.Linear(d_model, 3 * d_model, bias=False)
+        self.proj = nn.Linear(d_model, d_model, bias=False)
+        self.gamma1 = nn.Parameter(torch.full((d_model,), layer_scale_init))
+
+        self.norm2 = nn.LayerNorm(d_model)
+        self.mlp = nn.Sequential(
+            nn.Linear(d_model, hidden_dim, bias=True),
+            nn.SiLU(inplace=True),
+            nn.Linear(hidden_dim, d_model, bias=True),
+        )
+        self.gamma2 = nn.Parameter(torch.full((d_model,), layer_scale_init))
+
+        attn_bias = torch.zeros(1, 1, 1, 34)
+        attn_bias[..., 1:8] = -1e4
+        self.register_buffer('sanma_key_bias', attn_bias, persistent=False)
+
+    def forward(self, x: Tensor) -> Tensor:
+        t = x.transpose(1, 2)  # (B, 34, C)
+        B, L, C = t.shape
+        h = self.norm1(t)
+        qkv = self.qkv(h).reshape(B, L, 3, self.n_heads, self.head_dim).permute(2, 0, 3, 1, 4)
+        q, k, v = qkv.unbind(0)
+        attn_out = F.scaled_dot_product_attention(
+            q, k, v, attn_mask=self.sanma_key_bias.to(dtype=q.dtype)
+        )
+        attn_out = attn_out.transpose(1, 2).reshape(B, L, C)
+        t = t + self.gamma1 * self.proj(attn_out)
+        t = t + self.gamma2 * self.mlp(self.norm2(t))
+        return t.transpose(1, 2).contiguous()
+
+class HybridBrain(nn.Module):
+    """Hakugin v7 Hybrid ResNet + Tile-Transformer backbone (100% compatible with DQN(5) & MortalEngine)."""
+    def __init__(
+        self,
+        *,
+        conv_channels: int = 256,
+        num_blocks: int = 36,
+        attn_blocks: int = 6,
+        attn_heads: int = 8,
+        head_channels: int = 48,
+        is_oracle: bool = False,
+        version: int = 5,
+    ):
+        super().__init__()
+        assert version in (4, 5), f'HybridBrain supports version 4/5, got {version}'
+        self.is_oracle = is_oracle
+        self.version = version
+        self.conv_channels = conv_channels
+        self.num_blocks = num_blocks
+        self.attn_blocks = attn_blocks
+        self.attn_heads = attn_heads
+        self.head_channels = head_channels
+
+        in_channels = obs_shape(version)[0]
+        if is_oracle:
+            in_channels += oracle_obs_shape(version)[0]
+
+        norm_builder = partial(nn.BatchNorm1d, conv_channels, momentum=0.01, eps=1e-3)
+        actv_builder = partial(nn.Mish, inplace=True)
+
+        self.stem = nn.Conv1d(in_channels, conv_channels, kernel_size=3, padding=1, bias=False)
+        self.tile_pos = nn.Parameter(torch.zeros(1, conv_channels, 34))
+        nn.init.trunc_normal_(self.tile_pos, std=0.02)
+
+        n_stages = 3
+        res_per_stage, res_rem = divmod(num_blocks, n_stages)
+        attn_per_stage, attn_rem = divmod(attn_blocks, n_stages)
+
+        layers = []
+        for st in range(n_stages):
+            nr = res_per_stage + (1 if st < res_rem else 0)
+            na = attn_per_stage + (1 if st < attn_rem else 0)
+            for _ in range(nr):
+                layers.append(ResBlock(
+                    conv_channels,
+                    norm_builder=norm_builder,
+                    actv_builder=actv_builder,
+                    pre_actv=True,
+                ))
+            for _ in range(na):
+                layers.append(TileTransformerBlock(conv_channels, n_heads=attn_heads))
+
+        layers += [
+            norm_builder(),
+            actv_builder(),
+            nn.Conv1d(conv_channels, head_channels, kernel_size=1, bias=True),
+            actv_builder(),
+            nn.Flatten(),
+            nn.Linear(head_channels * 34, 1024),
+        ]
+        self.trunk = nn.Sequential(*layers)
+        self.actv = actv_builder()
+        self._freeze_bn = False
+
+    def forward(self, obs: Tensor, invisible_obs: Optional[Tensor] = None) -> Tensor:
+        if self.is_oracle:
+            assert invisible_obs is not None
+            obs = torch.cat((obs, invisible_obs), dim=1)
+        x = self.stem(obs) + self.tile_pos
+        phi = self.trunk(x)
+        return self.actv(phi)
+
+    def train(self, mode=True):
+        super().train(mode)
+        if self._freeze_bn:
+            for mod in self.modules():
+                if isinstance(mod, nn.BatchNorm1d):
+                    mod.eval()
+        return self
+
+    def reset_running_stats(self):
+        for mod in self.modules():
+            if isinstance(mod, nn.BatchNorm1d):
+                mod.reset_running_stats()
+
+    def freeze_bn(self, value: bool):
+        self._freeze_bn = value
+        return self.train(self.training)
+
+def build_brain_from_ckpt(ck: dict, *, is_oracle: bool = False):
+    """Instantiate Brain or HybridBrain matching checkpoint metadata/state_dict."""
+    raw_sd = ck.get('mortal', ck.get('brain', ck))
+    sd = {k.removeprefix('_orig_mod.'): v for k, v in raw_sd.items()}
+    cfg = ck.get('config', {})
+    rcfg = cfg.get('resnet', {})
+    arch = ck.get('arch', cfg.get('arch', 'hybrid_v7' if 'stem.weight' in sd else 'resnet'))
+    ver = int(cfg.get('control', {}).get('version', 5))
+
+    if arch == 'hybrid_v7' or 'stem.weight' in sd:
+        conv_ch = int(sd['stem.weight'].shape[0])
+        res_cnt = sum(1 for k in sd if k.startswith('trunk.') and k.endswith('.res_unit.2.weight'))
+        attn_cnt = sum(1 for k in sd if k.startswith('trunk.') and k.endswith('.qkv.weight'))
+        head_ch = int(rcfg.get('head_channels', 48))
+        attn_heads = int(rcfg.get('attn_heads', 8))
+        brain = HybridBrain(
+            conv_channels=conv_ch,
+            num_blocks=res_cnt or int(rcfg.get('num_blocks', 36)),
+            attn_blocks=attn_cnt or int(rcfg.get('attn_blocks', 6)),
+            attn_heads=attn_heads,
+            head_channels=head_ch,
+            is_oracle=is_oracle,
+            version=ver,
+        )
+        return brain, sd, f'HybridBrain(ch={conv_ch}, res={brain.num_blocks}, attn={brain.attn_blocks}x{attn_heads}h)'
+
+    conv_ch = int(sd['encoder.net.0.weight'].shape[0])
+    block_idxs = {
+        int(k.split('.')[2])
+        for k in sd
+        if k.startswith('encoder.net.') and '.res_unit.' in k and k.split('.')[2].isdigit()
+    }
+    num_blocks = len(block_idxs) if block_idxs else int(rcfg.get('num_blocks', 40))
+    brain = Brain(version=ver, conv_channels=conv_ch, num_blocks=num_blocks, is_oracle=is_oracle)
+    return brain, sd, f'Brain(ch={conv_ch}, blocks={num_blocks})'
+
+
+def build_model_from_ckpt(ck: dict, *, is_oracle: bool = False):
+    """Instantiate matching (brain, brain_sd, dqn, dqn_sd, desc) for V8, V7, and V6/V5 checkpoints."""
+    raw_sd = ck.get('mortal', ck.get('brain', ck))
+    sd = {k.removeprefix('_orig_mod.'): v for k, v in raw_sd.items()}
+    raw_dqn = ck.get('current_dqn', ck.get('dqn'))
+    if raw_dqn is None:
+        raise ValueError(
+            "This checkpoint does not contain a playable DQN head (e.g. standalone belief-v85-best.pth). "
+            "Use hakugin-v8-boost1b-best.pth (or hakugin-v85-katagoqr-best.pth) for review/play."
+        )
+    dqn_sd = {k.removeprefix('_orig_mod.'): v for k, v in raw_dqn.items()}
+    cfg = ck.get('config', {})
+    arch = ck.get('arch', cfg.get('arch', ''))
+
+    if arch == 'equiv_sanma_v8' or 'suit_stem.weight' in sd:
+        from model_v8 import build_v8_from_ckpt
+        brain, b_sd, dqn, desc = build_v8_from_ckpt(ck, is_oracle=is_oracle)
+        return brain, b_sd, dqn, dqn_sd, desc
+
+    ver = int(cfg.get('control', {}).get('version', 5))
+    brain, b_sd, desc = build_brain_from_ckpt(ck, is_oracle=is_oracle)
+    dqn = DQN(version=ver)
+    return brain, b_sd, dqn, dqn_sd, desc
+
+class AuxNet(nn.Module):
+    def __init__(self, dims=None):
+        super().__init__()
+        self.dims = dims
+        self.net = nn.Linear(1024, sum(dims), bias=False)
+
+    def forward(self, x):
+        return self.net(x).split(self.dims, dim=-1)
+
+class DQN(nn.Module):
+    def __init__(self, *, version=1):
+        super().__init__()
+        self.version = version
+        match version:
+            case 1:
+                self.v_head = nn.Linear(512, 1)
+                self.a_head = nn.Linear(512, ACTION_SPACE)
+            case 2 | 3:
+                hidden_size = 512 if version == 2 else 256
+                self.v_head = nn.Sequential(
+                    nn.Linear(1024, hidden_size),
+                    nn.Mish(inplace=True),
+                    nn.Linear(hidden_size, 1),
+                )
+                self.a_head = nn.Sequential(
+                    nn.Linear(1024, hidden_size),
+                    nn.Mish(inplace=True),
+                    nn.Linear(hidden_size, ACTION_SPACE),
+                )
+            case 4 | 5:
+                self.net = nn.Linear(1024, 1 + ACTION_SPACE)
+                nn.init.constant_(self.net.bias, 0)
+
+    def forward(self, phi, mask):
+        if self.version in (4, 5):
+            v, a = self.net(phi).split((1, ACTION_SPACE), dim=-1)
+        else:
+            v = self.v_head(phi)
+            a = self.a_head(phi)
+        a_sum = a.masked_fill(~mask, 0.).sum(-1, keepdim=True)
+        mask_sum = mask.sum(-1, keepdim=True)
+        a_mean = a_sum / mask_sum
+        q = (v + a - a_mean).masked_fill(~mask, -torch.inf)
+        return q
+
+class GRP(nn.Module):
+    def __init__(self, hidden_size=64, num_layers=2):
+        super().__init__()
+        self.rnn = nn.GRU(input_size=GRP_SIZE, hidden_size=hidden_size, num_layers=num_layers, batch_first=True)
+        self.fc = nn.Sequential(
+            nn.Linear(hidden_size * num_layers, hidden_size * num_layers),
+            nn.ReLU(inplace=True),
+            nn.Linear(hidden_size * num_layers, 6),
+        )
+        for mod in self.modules():
+            mod.to(torch.float64)
+
+        # perms are the permutations of all possible rank-by-player result
+        perms = torch.tensor(list(permutations(range(3))))
+        perms_t = perms.transpose(0, 1)
+        self.register_buffer('perms', perms)     # (6, 3)
+        self.register_buffer('perms_t', perms_t) # (3, 6)
+
+    # input: [grand_kyoku, honba, kyotaku, s[0], s[1], s[2]]
+    # grand_kyoku: E1 = 0, S3 = 5
+    # s is 2.5 at E1
+    # s[0] is score of player id 0
+    def forward(self, inputs: List[Tensor]):
+        lengths = torch.tensor([t.shape[0] for t in inputs], dtype=torch.int64)
+        inputs = pad_sequence(inputs, batch_first=True)
+        packed_inputs = pack_padded_sequence(inputs, lengths, batch_first=True, enforce_sorted=False)
+        return self.forward_packed(packed_inputs)
+
+    def forward_packed(self, packed_inputs):
+        _, state = self.rnn(packed_inputs)
+        state = state.transpose(0, 1).flatten(1)
+        logits = self.fc(state)
+        return logits
+
+    # (N, n_perms) -> (N, player, rank_prob)
+    def calc_matrix(self, logits: Tensor):
+        batch_size = logits.shape[0]
+        probs = logits.softmax(-1)
+        n_players = self.perms_t.shape[0]
+        matrix = torch.zeros(batch_size, n_players, n_players, dtype=probs.dtype)
+        for player in range(n_players):
+            for rank in range(n_players):
+                cond = self.perms_t[player] == rank
+                matrix[:, player, rank] = probs[:, cond].sum(-1)
+        return matrix
+
+    # (N, 4) -> (N)
+    def get_label(self, rank_by_player: Tensor):
+        batch_size = rank_by_player.shape[0]
+        perms = self.perms.expand(batch_size, -1, -1).transpose(0, 1)
+        mappings = (perms == rank_by_player).all(-1).nonzero()
+
+        labels = torch.zeros(batch_size, dtype=torch.int64, device=mappings.device)
+        labels[mappings[:, 1]] = mappings[:, 0]
+        return labels
