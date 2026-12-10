@@ -1,6 +1,6 @@
 # Hakugin: Environment Verification, Supervised Ceilings, and Bayes-Consistent Oracle Distillation for 3-Player Riichi Mahjong (Sanma)
 
-**Author**: Nagarashima (`@Nagarashima-Daisley`)  
+**Author**: Nagarashima (`@Nagarashima`)  
 **Date**: December 2026  
 **Repository**: `sanma-mahjong-ai-hakugin`  
 **License**: CC-BY-4.0

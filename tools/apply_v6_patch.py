@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: MIT
-# Copyright (c) 2026 Nagarashima (Nagarashima-Daisley)
+# Copyright (c) 2026 Nagarashima (@Nagarashima)
 """Apply (or revert) the libriichi v6-turbo Sanma patch cleanly.
 
 Changes applied to `libriichi/src/`:

@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: MIT
-# Copyright (c) 2026 Nagarashima (Nagarashima-Daisley)
+# Copyright (c) 2026 Nagarashima (@Nagarashima)
 # See tools/LICENSE-MIT for license details.
 """Direct, chronologically exact Tenhou Sanma XML -> MJAI converter & cleaner.
 

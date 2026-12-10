@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: MIT
-# Copyright (c) 2026 Nagarashima (Nagarashima-Daisley)
+# Copyright (c) 2026 Nagarashima (@Nagarashima)
 """Exact Vectorized Dynamic Programming Tablebase for 3-Player Mahjong (Sanma)
 Endgames (South 2 through West 3: gk = 4..8).
 

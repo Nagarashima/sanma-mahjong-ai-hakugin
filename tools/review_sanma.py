@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: MIT
-# Copyright (c) 2026 Nagarashima (Nagarashima-Daisley)
+# Copyright (c) 2026 Nagarashima (@Nagarashima)
 """Local Sanma MJAI Post-Game Review & Multi-Style HTML Report Generator (MIT License).
 
 Reviews any 3-player MJAI log (.json or .json.gz) using one or more Hakugin models

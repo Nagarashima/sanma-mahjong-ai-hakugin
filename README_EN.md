@@ -123,6 +123,6 @@ See [NOTICE.md](NOTICE.md) for complete license boundaries and AGPL-3.0 Section 
 | Trained Weights (Releases) | CC-BY-NC-SA 4.0 | Trained from scratch; free for personal study/review/research, no unauthorized commercial hosting |
 
 ### Author & Upstream Credits
-- Author: Nagarashima ([`@Nagarashima-Daisley`](https://github.com/Nagarashima-Daisley) / note: `Daisley`)
+- Author: Nagarashima ([`@Nagarashima`](https://github.com/Nagarashima) / note: `Daisley`)
 - Upstream: [Equim-chan/Mortal](https://github.com/Equim-chan/Mortal)
 - Upstream: [Mateces/mortal-sanma](https://github.com/Mateces/mortal-sanma)

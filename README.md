@@ -185,6 +185,6 @@ python tools/rebuild_clean_sanma_mjai.py --db path/to/sanma.db --out-all out_cle
 | 学習済みモデル重み（Releases） | CC-BY-NC-SA 4.0 | 自作スクラッチ重み（個人利用・研究・牌譜検討は無料、無断商用利用は禁止） |
 
 ### Author & Upstream Credits
-- Author: Nagarashima ([`@Nagarashima-Daisley`](https://github.com/Nagarashima-Daisley) / note: `Daisley`)
+- Author: Nagarashima ([`@Nagarashima`](https://github.com/Nagarashima) / note: `Daisley`)
 - Upstream: [Equim-chan/Mortal](https://github.com/Equim-chan/Mortal)
 - Upstream: [Mateces/mortal-sanma](https://github.com/Mateces/mortal-sanma)

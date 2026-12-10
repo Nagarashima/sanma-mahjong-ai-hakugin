@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: MIT
-# Copyright (c) 2026 Nagarashima (Nagarashima-Daisley)
+# Copyright (c) 2026 Nagarashima (@Nagarashima)
 """Sanma Tactical Benchmark Suite (MIT License).
 
 Compares one or more Hakugin models side-by-side on 10 key Sanma situations:

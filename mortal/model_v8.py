@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: AGPL-3.0-or-later
-# Copyright (c) 2026 Nagarashima (Nagarashima-Daisley)
+# Copyright (c) 2026 Nagarashima (@Nagarashima)
 """Hakugin V8 Native-Sanma p<->s-Equivariant 27-Tile Hybrid Architecture (`model_v8.py`).
 
 Architectural breakthroughs over V7 (`HybridBrain`):

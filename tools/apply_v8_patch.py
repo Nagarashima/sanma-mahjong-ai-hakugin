@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: MIT
-# Copyright (c) 2026 Nagarashima (Nagarashima-Daisley)
+# Copyright (c) 2026 Nagarashima (@Nagarashima)
 """Apply the Hakugin V8 Native-Sanma 780ch encoder patch to a libriichi source tree.
 
 Upgrades `libriichi/src/` (from clean v5.2-fast base) to `v8-sanma`:

@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: MIT
-# Copyright (c) 2026 Nagarashima (Nagarashima-Daisley)
+# Copyright (c) 2026 Nagarashima (@Nagarashima)
 """Comprehensive 27-test verification suite for libriichi Sanma v8-sanma
 (34 fixed engine bugs, 4 Mahjong Soul ranked rules, 11 native Sanma channels,
 and bit-exact Rust FP16 packing).
