@@ -81,6 +81,33 @@ Additional verified findings (see [docs/TECHNICAL_REPORT_HAKUGIN.md](docs/TECHNI
   - **IID-World Tenpai Collapse & Real-Hand 2-Ply ExIt**: Independent per-tile hidden-hand sampling collapses opponent Tenpai probability to `<1%` even after Riichi, causing synthetic 2-ply DPO deal-in to jump `14.5% -> 16.8%` (`2.0200`). Counterfactual 2-ply ExIt on 20,000 real-hand positions caught `3,372` immediate Rons and restored deal-in to `14.8%` (all-time high Pon acc **`93.5%`**), but `max_a Q_or` Jensen optimism lifted Riichi rate to `28.2%` (`2.0283`, `-8.99 pt/g`).
   - **Endgame Exact DP (`tools/endgame_dp_sanma.py`) + Unbiased V8 God-Oracle AIVAT**: Over 600 games (`1,187` endgame Riichi checks, `50` overrides), hand-blind DP overrides scored Raw `-2.33 +/- 2.08 pt/g` / AIVAT `-1.11 +/- 2.10 pt/g` (`Z = -0.53`), confirming V8's 11 native Sanma channels already internalize endgame boundaries.
 
+```markdown
+### External Ranked Evaluation & Final v1.0 Benchmark (`RiichiLab` & `Miai 3P`)
+
+Beyond internal bidirectional arenas, `Ensemble3_V8_Final` (`hakugin-v8-boost1b:0.40 + shion-v8-elite:0.30 + konpeki-v8-elite:0.30`) was deployed on the public **RiichiLab** ranked ladder on CPU (`2026-12-13` – `2026-12-19`, **1,751 ranked games** total):
+
+| Metric | All-Time Result (1,751 games) | Notes |
+| :--- | :---: | :--- |
+| **Rank / Rating** | **`#23` / `1,848`** | OpenSkill **`1,859`** (last 100 games: `1,810–1,880` band) |
+| **Avg Rank** | **`1.95`** | vs `2.00`: `Z ≈ +2.6, p < 0.01` (95% CI approx. `1.91–1.99`) |
+| **Avg Final Score** | **`36,885`** | `+1,885` pts/game over `35,000` baseline |
+| **Win / Deal-In Rate** | **`30.1%` / `12.9%`** | Avg win `9,204` / avg deal-in `8,852` / diff **`+17.2%`** |
+| **Riichi / Furo / Draw / Bust** | `27.8%` / `21.8%` / `15.3%` / `7.7%` | Tsumo share `51.2%` / Dama share `18.5%` / avg turn `9.9` |
+
+Selected RiichiLab Head-to-Head matchups:
+- **Winning matchups**: `vega` (`526g`, `293–233`, `55.7%`, **`+0.19`**, `p = 0.001`), `viberule_3p` (`343g`, `183–160`, `53.4%`, `+0.12`, `p = 0.065`), `naive-bc` (`199g`, **`+0.41`**, `p < 0.001`), `saffbot_v1` (`158g`, **`+0.46`**, `p < 0.001`), `Saury-Rule` (`122g`, **`+0.43`**, `p < 0.001`), `collision` (`56g`, **`+0.46`**, `p = 0.006`).
+- **Even matchups**: `tk-Miai-B21` (`162g`, `+0.10`), `ReBeL` (`106g`, `53–53`, `+0.05`), `Epsilon-Prism u3-v413` (`84g`, `+0.02`), `Parhau-2.1-김치` (`229g`, `+0.02`), `tk-B25` (`-0.01`), `elch` (`-0.04`), `tk-B26` (`-0.04`), `Teru3p-A/B` (`-0.05 / -0.07`), `Parhau-2.1-소주` (`-0.10`), `cygnus` (`231g`, `-0.12`).
+- **Losing matchups (current v1.0 ceiling)**: `Miai C` (`55g`, `19–36`, `-0.40`), `Miai B` (`44g`, `17–27`, `-0.30`), `Rollin Girl` (`80g`, `32–48`, `-0.29`), `tk-Eps-B21` (`100g`, `42–58`, `-0.23`).
+
+#### External Held-Out 600-Game Benchmark (`Miai 3P Bot B`) & V8 Iter 2 Negative Results
+Each side ran on its own native engine simultaneously over identical paired seeds (`100 seeds × 3 seats × 2 directions = 600 games`). External bot weights and logs were **never** used in training:
+
+- **`Ensemble3_V8_Final` vs `Miai_3P_BotB` (baseline, 600g)**: Symmetric rank **`2.0450 ± 0.0311`** (`Z = -1.445`), RiichiLab EV **`-3.27 ± 1.95 pt/g`**, Ouza EV **`-14.24 ± 9.56 pt/g`**. Win rates matched or exceeded Miai (`28.8% / 28.2%` vs `27.5% / 27.4%`), while higher deal-in rate (`14.9% / 14.5%` vs `12.1% / 11.9%`) and cost (`8,688 / 8,490` vs `8,205 / 8,098`) accounted for over 100% of the net deficit.
+- **V8 `Boost2a` distillation (aborted, rejected)**: Setting `W_ADV_CALL = 0.0` while raising unbiased CV value weight (`W_VAL_CV = 2.50`, `CALL_VAL_MULT = 2.0`) created a Q-scale mismatch between discards and Riichi/calls, inflating `Val_Elite` Riichi rate `31.0% -> 41.2% -> 39.5%` (`Acc 83.36% -> 82.79%`). Stopped at chunk 13.
+- **Native V8 Centralized-Critic PPO (12,000 on-policy games, rejected)**: Starting from `hakugin-v8-boost1b` with 2-fold wall-masked V8 Oracle critics (`CC_VarRed = +11–13%`, `max|r_t - 1| = 0.00e+00`) and a diverse V8-only league (`GYOFU = 35%`, `TAU_PI = 0.10`), the R08 300-game live gate hit `1.9400 (+3.66 pt / +17.76 pt)` (R04 `2.0500`, R12 `2.0200`; 900g gate mean `2.0033 / +0.41 pt`). However, paired evaluation on the exact same 600-game `Miai_3P_BotB` seeds gave **`2.0633 ± 0.0308 / -4.30 ± 1.90 pt/g / Ouza -20.12 ± 9.43 pt/g`** (deal-in `14.6% / 15.0%`), exposing 300-game winner's curse. **`Ensemble3_V8_Final` remains the final released Hakugin v1.0 flagship**, concluding the v1.0 development cycle.
+```
+
+
 ---
 
 ## Build & Quick Start
